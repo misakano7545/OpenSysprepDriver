@@ -17,21 +17,26 @@
 
 | 项 | 值 |
 |---|---|
-| 来源产物 | `FUNK.exe`（SC 3.0.0.178 的驱动包载体） |
-| 容器 | 4 个口令加密的 7z |
+| 来源产物 | `FUNK.exe`（SC 3.0.0.178 的驱动包载体，`ScSRS.exe` 5.2.0.1） |
+| 容器 | 5 个 7z，其中 4 个口令加密（AES-256，头部也加密） |
 | 原始规模 | 596 文件 / 53.2 MB |
-| 本仓库 | **93 文件 / 12.7 MB** |
+| 本仓库 | **294 文件 / 33.3 MB**（`srs/` + `vmd/` + `srs64/`） |
 
 提取过程见主仓库 `docs/` 下的驱动清单说明。所有文件带 SHA-256 校验值，见 `manifest.json`。
 
 ## 结构
 
 ```
-srs/     厂商 SRS 驱动包（注册表绑定式，见下）
+srs/     厂商 SRS 驱动包，x86（注册表绑定式，见下）
   ALI(ULI) AMD ITE Intel JMicron MS Marvell SIS VIA nVIDIA
-  <厂商>/<序号>/drivers/*.sys    驱动二进制
+  <厂商>/<序号>/drivers/*.sys    驱动二进制（全部 i386）
   <厂商>/<序号>/Drv.reg          绑定的注册表项（当前系统用）
   <厂商>/<序号>/Drv.pesrs        同一内容，离线挂载 hive 用
+srs64/   Win7 x64 SRS 切片（SC 的 FUND 包，见下）
+  win7x64srs.reg                 980 条 CDD + 2 条 Class 过滤器
+  System32/drivers/*.sys         65 个驱动（全部 amd64）
+  System32/*.dll, wdcfg.exe      协同安装器 / RAID 配置工具
+  System32/DriverStore/FileRepository/<pkg>/   27 个完整驱动包（inf+sys+cat+dll）
 vmd/     Intel RST VMD（标准驱动包）
   intel/rstvmd/<版本>/iaStorVD.{inf,sys,cat}
 ```
@@ -67,6 +72,39 @@ Drv.pesrs  [HKEY_USERS\DCSRS\ControlSet001\Control\CriticalDeviceDatabase\...]
 > 想用这批驱动，`OpenSysprepTool` 的 `--inject-drivers` 必须实现上面这套离线 hive 注入，
 > 光做 `dism /add-driver` 是用不上的。
 
+### `srs64/` —— Win7 x64 SRS，走 DriverStore + CDD 绑定
+
+这是 SC 给 64 位目标准备的另一套：**不是** `srs/` 的 x64 编译版，而是从一个真实的
+Win7 x64 安装里切出来的驱动仓库（`FUND` 包），结构就是 Windows 自己的：
+
+```
+win7x64srs.reg
+  [HKLM\SYSTEM\ControlSet001\Control\CriticalDeviceDatabase\*NVRAID20]
+  "Service"="nvrd64"
+  "DriverPackageId"="nvrd64.inf_amd64_neutral_47389fb7dbed30ad"
+  [HKLM\SYSTEM\ControlSet001\Control\Class\{4D36E965-...}]
+  "LowerFilters"=hex(7):69,00,61,00,53,00,74,00,6f,00,72,00,46,00,...
+```
+
+关键在 `DriverPackageId`：CDD 条目直接指向 `DriverStore\FileRepository` 里的包，
+PnP 靠它自己把 `Services` 键建出来 —— 所以这个 `.reg` 里**一条 `Services` 都没有**，
+和 `srs/Drv.reg` 那种「自己写服务键」的形态完全不同。
+
+注入顺序：
+
+1. 把 `System32/DriverStore/FileRepository/<pkg>` 整个目录拷到目标
+   `<系统盘>\Windows\System32\DriverStore\FileRepository\`
+2. 把 `System32/drivers/*.sys` 拷到 `<系统盘>\Windows\System32\drivers\`
+3. 把 `System32/*.dll`、`wdcfg.exe` 拷到 `<系统盘>\Windows\System32\`
+4. 导入 `win7x64srs.reg` 到目标 `HKLM\SYSTEM`（只写 CDD 与两条 Class 过滤器）
+
+覆盖的控制器（25 个服务名）：`JRAID` `asstor64` `ADP80XX` `arcsas` `LSI_SAS2` `nvstor64`
+`iaStor` `iaStorA` `mv61xx` `LSI_SAS3` `mvs94xx` `archba` `mvSata` `IaNVMe` `nvrd64`
+`mv91cons` `rcraid` `nvumi` `amd_sata` `ahcix64s` `secnvme` `VSTXRAID` `mv64xx` `rccfg` `3ware10k`
+
+**全部 67 个 `.sys` 的 PE Machine 都是 `0x8664`（amd64）。** 这一点是硬要求：
+`srs/` 那批是 `0x014c`（i386），混进 64 位系统会让目标机停在 `0xc0000359`。
+
 ### `vmd/` —— 标准驱动包，可以用 `dism /add-driver`
 
 `vmd/` 下是正规的 Intel RST VMD 驱动包（`.inf` + `.sys` + `.cat`），面向新平台 NVMe 硬盘
@@ -84,8 +122,12 @@ dism /image:<挂载点> /add-driver:<inf 路径> /recurse
 
 | 剔除内容 | 文件数 | 大小 | 理由 |
 |---|---|---|---|
-| `FUND/` `FUNE/` —— Windows 自带 `System32\{drivers, DriverStore\FileRepository, catroot}` 的 x64/x86 副本 | 466 | 39.6 MB | 目标 Windows 上本来就有，无必要；且属微软 in-box 驱动 |
-| `FUNB/MS/` 里 37 个版本信息标为 Microsoft 的 `.sys` | 37 | 1.0 MB | 同上，微软 in-box |
+| `FUNE/` —— x86 的 `System32\{drivers, DriverStore, catroot}` 副本 | 232 | 19.5 MB | x86 目标用 `srs/` 就够了，`srs64/` 已覆盖 64 位 |
+| `FUND/catroot/` —— 33 个 `oem6xx.cat` | 33 | 0.5 MB | 安装时按目标机自己的编号生成，拷过去会撞号 |
+| `FUNB/MS/` 里 37 个版本信息标为 Microsoft 的 `.sys` | 37 | 1.0 MB | 微软 in-box，目标机本来就有 |
+
+`FUND` 的 `System32\drivers` 与 `DriverStore` 之间有 80 组同名同内容文件，这里**两份都保留**，
+保持 SC 的原始布局，注入端不必自己推「哪个文件该放哪」。
 
 ## 版权声明
 
