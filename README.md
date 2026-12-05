@@ -90,13 +90,21 @@ win7x64srs.reg
 PnP 靠它自己把 `Services` 键建出来 —— 所以这个 `.reg` 里**一条 `Services` 都没有**，
 和 `srs/Drv.reg` 那种「自己写服务键」的形态完全不同。
 
-注入顺序：
+注入顺序（`OpenSysprepTool` 的 `core/drvpack` 就是这么做的）：
 
-1. 把 `System32/DriverStore/FileRepository/<pkg>` 整个目录拷到目标
-   `<系统盘>\Windows\System32\DriverStore\FileRepository\`
+1. `System32/DriverStore/FileRepository/<pkg>/*.inf` 交给
+   `pnputil /add-driver <inf> /install`，由 Windows 自己把包装进 DriverStore
 2. 把 `System32/drivers/*.sys` 拷到 `<系统盘>\Windows\System32\drivers\`
 3. 把 `System32/*.dll`、`wdcfg.exe` 拷到 `<系统盘>\Windows\System32\`
-4. 导入 `win7x64srs.reg` 到目标 `HKLM\SYSTEM`（只写 CDD 与两条 Class 过滤器）
+4. 导入 `win7x64srs.reg` 里的 CDD 条目到目标 `HKLM\SYSTEM`
+
+第 1 步**不能**改成直接拷目录：`System32\DriverStore\FileRepository` 的 ACL 只给
+`NT AUTHORITY\SYSTEM`，提到管理员也还是「拒绝访问」（实测）。而且包必须经 pnputil
+登记，`DriverPackageId` 才对得上。
+
+第 4 步只写 `CriticalDeviceDatabase`。`win7x64srs.reg` 里另有 2 条
+`Control\Class` 的 `LowerFilters`（把 `iaStorF` / `IaNVMe` 挂到 CDROM 与 DiskDrive 类上），
+**默认不写** —— 那些过滤驱动要等 PnP 装包才存在，先挂上去会让整类设备起不来。
 
 覆盖的控制器（25 个服务名）：`JRAID` `asstor64` `ADP80XX` `arcsas` `LSI_SAS2` `nvstor64`
 `iaStor` `iaStorA` `mv61xx` `LSI_SAS3` `mvs94xx` `archba` `mvSata` `IaNVMe` `nvrd64`
